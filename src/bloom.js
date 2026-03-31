@@ -1,85 +1,86 @@
-// Bloom Filter — space-efficient probabilistic set membership
+// bloom.js — Bloom filter: probabilistic set membership
+
+// Simple hash functions using FNV-1a variants with different seeds
+function fnv1a(str, seed = 0) {
+  let h = 2166136261 ^ seed;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function hashN(str, n, size) {
+  // Double hashing: h(i) = h1 + i*h2
+  const h1 = fnv1a(str, 0);
+  const h2 = fnv1a(str, 1337);
+  const indices = [];
+  for (let i = 0; i < n; i++) {
+    indices.push(((h1 + i * h2) >>> 0) % size);
+  }
+  return indices;
+}
 
 export class BloomFilter {
-  constructor(size = 1024, hashCount = 3) {
-    this.size = size;
-    this.hashCount = hashCount;
-    this.bits = new Uint8Array(Math.ceil(size / 8));
+  constructor({ size, hashCount } = {}) {
+    this._size = size || 1024;
+    this._hashCount = hashCount || 7;
+    this._bits = new Uint8Array(Math.ceil(this._size / 8));
     this._count = 0;
   }
 
-  // Optimal params for n items and false positive rate p
-  static optimal(n, p = 0.01) {
-    const m = Math.ceil(-n * Math.log(p) / (Math.log(2) ** 2));
-    const k = Math.round((m / n) * Math.log(2));
-    return new BloomFilter(m, Math.max(1, k));
-  }
-
   add(item) {
-    for (const idx of this._hashes(item)) {
-      this.bits[idx >> 3] |= (1 << (idx & 7));
+    const str = String(item);
+    const indices = hashN(str, this._hashCount, this._size);
+    for (const idx of indices) {
+      this._bits[idx >> 3] |= 1 << (idx & 7);
     }
     this._count++;
     return this;
   }
 
-  // Might return true for items not added (false positive), never false for added items
-  has(item) {
-    for (const idx of this._hashes(item)) {
-      if (!(this.bits[idx >> 3] & (1 << (idx & 7)))) return false;
+  test(item) {
+    const str = String(item);
+    const indices = hashN(str, this._hashCount, this._size);
+    for (const idx of indices) {
+      if (!(this._bits[idx >> 3] & (1 << (idx & 7)))) return false;
     }
     return true; // Probably in set
   }
 
-  // Approximate count of items added
   get count() { return this._count; }
+  get size() { return this._size; }
 
   // Estimated false positive rate
-  get falsePositiveRate() {
-    const setBits = this._setBitCount();
-    return Math.pow(setBits / this.size, this.hashCount);
+  falsePositiveRate() {
+    const m = this._size;
+    const k = this._hashCount;
+    const n = this._count;
+    return Math.pow(1 - Math.exp(-k * n / m), k);
   }
 
-  // Number of bits set
-  _setBitCount() {
-    let count = 0;
-    for (const byte of this.bits) {
-      let b = byte;
-      while (b) { count += b & 1; b >>= 1; }
-    }
-    return count;
-  }
-
-  // Merge two bloom filters (union)
+  // Merge two bloom filters (same params required)
   merge(other) {
-    if (this.size !== other.size || this.hashCount !== other.hashCount) {
-      throw new Error('Bloom filters must have same size and hash count');
+    if (this._size !== other._size || this._hashCount !== other._hashCount) {
+      throw new Error('Cannot merge filters with different parameters');
     }
-    const merged = new BloomFilter(this.size, this.hashCount);
-    for (let i = 0; i < this.bits.length; i++) {
-      merged.bits[i] = this.bits[i] | other.bits[i];
+    const merged = new BloomFilter({ size: this._size, hashCount: this._hashCount });
+    for (let i = 0; i < this._bits.length; i++) {
+      merged._bits[i] = this._bits[i] | other._bits[i];
     }
+    merged._count = this._count + other._count;
     return merged;
   }
 
-  // Clear
   clear() {
-    this.bits.fill(0);
+    this._bits.fill(0);
     this._count = 0;
   }
 
-  // Hash functions (FNV-1a variants with different seeds)
-  _hashes(item) {
-    const str = String(item);
-    const indices = [];
-    for (let seed = 0; seed < this.hashCount; seed++) {
-      let hash = 2166136261 ^ seed;
-      for (let i = 0; i < str.length; i++) {
-        hash ^= str.charCodeAt(i);
-        hash = (hash * 16777619) >>> 0;
-      }
-      indices.push(hash % this.size);
-    }
-    return indices;
+  // Calculate optimal parameters
+  static optimal(expectedItems, falsePositiveRate = 0.01) {
+    const m = Math.ceil(-expectedItems * Math.log(falsePositiveRate) / (Math.LN2 ** 2));
+    const k = Math.round(m / expectedItems * Math.LN2);
+    return { size: m, hashCount: Math.max(1, k) };
   }
 }
